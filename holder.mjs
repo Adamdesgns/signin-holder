@@ -6,6 +6,7 @@
 // Real mode reads state/config.local.json (not in git): { "publicOrigin": "https://<pc>.<tailnet>.ts.net:8445",
 // "push": { "topic": "<ntfy topic>" } }. Dev mode needs nothing and never pushes to a phone.
 import { randomInt } from 'node:crypto';
+import { connect } from 'node:net';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, unlinkSync } from 'node:fs';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -32,7 +33,15 @@ const lock = join(stateDir, 'holder.lock');
 if (existsSync(lock)) {
   const pid = Number(readFileSync(lock, 'utf8'));
   let alive = false; try { process.kill(pid, 0); alive = true; } catch {}
-  if (alive) { console.error('A holder is already running (pid ' + pid + ').'); process.exit(3); }
+  // After a crash or a restart of the PC the old number can belong to some other program, so a
+  // live pid only counts if the holder's own door answers too. Otherwise the lock is stale.
+  const answers = alive && await new Promise((resolve) => {
+    const s = connect(ports.local, '127.0.0.1');
+    s.once('connect', () => { s.destroy(); resolve(true); });
+    s.once('error', () => resolve(false));
+    s.setTimeout(1500, () => { s.destroy(); resolve(false); });
+  });
+  if (answers) { console.error('A holder is already running (pid ' + pid + ').'); process.exit(3); }
 }
 writeFileSync(lock, String(process.pid));
 const unlock = () => { try { unlinkSync(lock); } catch {} };
