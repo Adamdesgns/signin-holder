@@ -30,21 +30,22 @@ if (!dev) {
   config = { ...config, ...JSON.parse(readFileSync(p, 'utf8')) };
 }
 const lock = join(stateDir, 'holder.lock');
-if (existsSync(lock)) {
-  const pid = Number(readFileSync(lock, 'utf8'));
-  let alive = false; try { process.kill(pid, 0); alive = true; } catch {}
-  // After a crash or a restart of the PC the old number can belong to some other program, so a
-  // live pid only counts if the holder's own door answers too. Otherwise the lock is stale.
-  const answers = alive && await new Promise((resolve) => {
-    const s = connect(ports.local, '127.0.0.1');
-    s.once('connect', () => { s.destroy(); resolve(true); });
-    s.once('error', () => resolve(false));
-    s.setTimeout(1500, () => { s.destroy(); resolve(false); });
-  });
-  if (answers) { console.error('A holder is already running (pid ' + pid + ').'); process.exit(3); }
+// The holder's own door is the real "already running" test. The number in the lock file is only
+// for the message: after a crash or a restart of the PC it can belong to some other program.
+const answers = await new Promise((resolve) => {
+  const s = connect(ports.local, '127.0.0.1');
+  s.once('connect', () => { s.destroy(); resolve(true); });
+  s.once('error', () => resolve(false));
+  s.setTimeout(1500, () => { s.destroy(); resolve(false); });
+});
+if (answers) {
+  let pid = ''; try { pid = ' (pid ' + Number(readFileSync(lock, 'utf8')) + ')'; } catch {}
+  console.error('A holder is already running' + pid + ', or another program is using port ' + ports.local + '.');
+  process.exit(3);
 }
 writeFileSync(lock, String(process.pid));
-const unlock = () => { try { unlinkSync(lock); } catch {} };
+// Only ever remove our own lock, never one a running holder wrote.
+const unlock = () => { try { if (readFileSync(lock, 'utf8') === String(process.pid)) unlinkSync(lock); } catch {} };
 process.on('exit', unlock);
 process.on('SIGINT', () => process.exit(0));
 process.on('SIGTERM', () => process.exit(0));
@@ -62,8 +63,13 @@ setInterval(() => holder.tick(), 5000).unref();
 const door = dev
   ? { peerProcess: async (...a) => ({ ...(await peerProcess(...a) || { pid: 0 }), image: 'msedge.exe' }), isEdge: async () => true }
   : { peerProcess, isEdge: async (peer) => isRealEdge(peer) };
-localDoor({ holder, port: ports.local, extensionOrigin: EXTENSION_ORIGIN, ...door }).listen(ports.local, '127.0.0.1');
-phoneDoor({ holder, port: ports.phone, publicOrigin: config.publicOrigin }).listen(ports.phone, '127.0.0.1');
+// Say "running" only once both doors are really open; a busy port ends the holder with a clear line.
+const open = (server, port) => new Promise((resolve) => {
+  server.once('error', (e) => { console.error('Cannot open port ' + port + ': ' + e.message); process.exit(4); });
+  server.listen(port, '127.0.0.1', resolve);
+});
+await open(localDoor({ holder, port: ports.local, extensionOrigin: EXTENSION_ORIGIN, ...door }), ports.local);
+await open(phoneDoor({ holder, port: ports.phone, publicOrigin: config.publicOrigin }), ports.phone);
 holder.log('holder.started', { dev, pid: process.pid });
 console.log(`Sign-in holder ${dev ? '(dev) ' : ''}running. Local door 127.0.0.1:${ports.local}, phone door 127.0.0.1:${ports.phone} -> ${config.publicOrigin}`);
 if (firstKeyCode && !dev) {
