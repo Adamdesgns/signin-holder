@@ -1,0 +1,33 @@
+{
+  "manifest_version": 3,
+  "name": "Sign-in Holder filler",
+  "version": "0.1.0",
+  "description": "Fills one approved sign-in on Apple's sign-in page. Works on idmsa.apple.com only.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtqmv8PfKz1WhnZ6+rWs62Ih64eswnak3/3WtD0ubZ/ve0sCa6qhk0VfChzr6oWqUO2beyoZj9+Gh7LlWM6Mo0BTNkuncBKbV9jb1lhZ5qPVK9hOOr5YCdCibGxwUvUHqNvH531XJRGZ+pZ2VgXmqvVxHhXUaDk14iQl6PlcfCqp/KYBNeO5nwG7BiL4xCuGEghIoCxM2WDdXx331r7gHnzSL6MR90u4qUsM0vmGLxTNCiEcsIxtcvVBEqcOm2tuEAwufHbGHBv/ndjfYnaFQyXDUO2XUIfpMR3qtw0h+HqurPdWEf5m726P0O3pAiNHfoxjNKsXsW6Pt4ctFrOjBrwIDAQAB",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": [
+    "https://idmsa.apple.com/*",
+    "http://127.0.0.1:47431/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://idmsa.apple.com/*"
+      ],
+      "js": [
+        "sites.js",
+        "envelope.js",
+        "fill.js",
+        "content.js"
+      ],
+      "all_frames": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "action": {
+    "default_title": "Sign-in Holder filler",
+    "default_popup": "popup.html"
+  }
+}

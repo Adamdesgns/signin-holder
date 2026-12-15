@@ -1,0 +1,57 @@
+/* Light, readable outdoors.
+   The one idea: a sign-in request is a lockout tag. The owner signs the tag with Face ID. */
+:root {
+  --bg: #e6e6e3; --surface: #fbfbf9; --muted: #efefec; --line: #cfcfca;
+  --text: #121417; --soft: #5b5e63; --orange: #ff6a13; --orange-text: #b84300; --danger: #b42318; --ok: #1f6f3d;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }   /* the form and buttons set display, which would beat the hidden attribute */
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0; min-height: 100dvh; background: var(--bg); color: var(--text);
+  font: 17px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  display: grid; place-items: start center;
+  padding: max(28px, env(safe-area-inset-top)) 16px max(28px, env(safe-area-inset-bottom));
+}
+main { width: 100%; max-width: 440px; }
+.tag {
+  position: relative; background: var(--surface); border: 1px solid var(--line);
+  border-radius: 17px; padding: 54px 22px 22px;
+  box-shadow: 0 1px 0 #fff inset, 0 10px 24px rgba(18, 20, 23, .08);
+}
+.tag::before {             /* the orange band across the top of the tag */
+  content: ""; position: absolute; inset: 0 0 auto 0; height: 34px;
+  background: var(--orange); border-radius: 16px 16px 0 0; border-bottom: 2px solid var(--text);
+}
+.hole {
+  position: absolute; top: 9px; left: 50%; width: 16px; height: 16px; margin-left: -8px;
+  border-radius: 50%; background: var(--bg); border: 2px solid var(--text);
+}
+.eyebrow { margin: 0 0 6px; font-size: 12px; font-weight: 740; letter-spacing: .09em; text-transform: uppercase; color: var(--orange-text); }
+h1 { margin: 0; font-size: 34px; line-height: 1.08; font-weight: 760; letter-spacing: -.02em; }
+.sub { margin: 6px 0 0; color: var(--soft); }
+dl { margin: 20px 0 0; border-top: 1px solid var(--line); }
+dl div { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 11px 0; border-bottom: 1px solid var(--line); }
+dt { color: var(--soft); font-size: 14px; padding-top: 2px; }
+dd { margin: 0; font-weight: 620; overflow-wrap: anywhere; }
+dd small { display: block; font-weight: 400; color: var(--soft); font-size: 13px; }
+form { margin-top: 18px; display: grid; gap: 6px; }
+label { font-size: 14px; color: var(--soft); margin-top: 8px; }
+input {
+  font: inherit; height: 48px; padding: 0 14px; border-radius: 12px; border: 1px solid var(--line);
+  background: #fff; color: var(--text); width: 100%;
+}
+input:focus { outline: 3px solid rgba(255, 106, 19, .35); border-color: var(--orange); }
+.step { margin: 18px 0 0; padding: 12px 14px; background: var(--muted); border-radius: 12px; font-weight: 600; }
+.actions { display: grid; gap: 10px; margin-top: 20px; }
+.pill { font: inherit; font-weight: 720; min-height: 52px; border-radius: 999px; border: 2px solid var(--text); cursor: pointer; padding: 0 20px; }
+.pill.go { background: var(--orange); color: #000; }
+.pill.quiet { background: transparent; color: var(--text); border-color: var(--line); }
+.pill:disabled { opacity: .5; }
+.pill:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
+.note { margin: 16px 0 0; font-size: 14px; color: var(--soft); }
+.tag.done::before { background: var(--ok); }
+.tag.stop::before { background: var(--danger); }
+.tag.done .eyebrow { color: var(--ok); }
+.tag.stop .eyebrow { color: var(--danger); }
+@media (prefers-reduced-motion: no-preference) { .pill { transition: transform .08s ease; } .pill:active { transform: scale(.98); } }

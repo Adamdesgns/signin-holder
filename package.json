@@ -1,0 +1,18 @@
+{
+  "name": "signin-holder",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Lets an AI coding agent get a website signed in without handling the password. The key lives on your phone; you approve each sign-in with Face ID.",
+  "scripts": {
+    "test": "node --test --test-timeout=60000 \"test/*.test.mjs\"",
+    "dev": "node holder.mjs --dev"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Adamdesgns/signin-holder.git"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

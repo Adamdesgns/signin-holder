@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="robots" content="noindex">
+<title>Sign-in Holder</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main id="app" aria-live="polite">
+  <article class="tag">
+    <div class="hole" aria-hidden="true"></div>
+    <p class="eyebrow" id="eyebrow">Sign-in Holder</p>
+    <h1 id="title">Looking for the request</h1>
+    <p class="sub" id="sub"></p>
+    <dl id="facts" hidden></dl>
+    <form id="login" hidden autocomplete="on">
+      <label for="username">Apple ID</label>
+      <input id="username" name="username" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required>
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+    </form>
+    <form id="codebox" hidden autocomplete="off">
+      <label for="code">Code on the PC screen</label>
+      <input id="code" name="code" inputmode="numeric" pattern="[0-9]*" maxlength="6" autocomplete="off" required>
+    </form>
+    <p class="step" id="step" hidden></p>
+    <div class="actions">
+      <button id="yes" class="pill go" hidden></button>
+      <button id="no" class="pill quiet" hidden>Deny</button>
+    </div>
+    <p class="note" id="note"></p>
+  </article>
+</main>
+<script type="module" src="/app.js"></script>
+</body>
+</html>
