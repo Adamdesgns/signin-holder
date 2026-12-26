@@ -1,4 +1,5 @@
 {
   "publicOrigin": "https://YOUR-PC.YOUR-TAILNET.ts.net:8445",
-  "push": { "topic": null }
+  "push": { "topic": null },
+  "morning": "05:30"
 }

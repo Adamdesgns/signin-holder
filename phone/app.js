@@ -1,7 +1,6 @@
-// The phone page. This is the only place the saved login is ever unlocked: in this page's
-// memory, after Face ID, for one request. It is sent on only as a sealed fill that the Edge
-// filler's one-time key can open. Nothing is kept in this page's storage.
-import { b64, unb64, lockBlob, openBlob, sealForFiller } from '/envelope.mjs';
+// The phone page. The saved logins are unlocked here, in this page's memory, after Face ID, and
+// go to the PC sealed, each to a process that holds that one login in memory until midnight or Stop. Nothing is kept in this page's storage.
+import { b64, unb64, lockBlob, openBlob, sealForFiller, randomBytes } from '/envelope.mjs';
 
 const $ = (id) => document.getElementById(id);
 const tag = document.querySelector('.tag');
@@ -18,7 +17,8 @@ function show({ eyebrow, title, sub = '', note = '', step = null, kind = '' }) {
 function buttons(yes, no) {
   $('yes').hidden = !yes; $('no').hidden = !no;
   if (yes) $('yes').textContent = yes;
-  $('yes').disabled = false; $('no').disabled = false;
+  $('stop').hidden = true; $('picks').hidden = true;
+  for (const name of ['yes', 'no', 'stop']) $(name).disabled = false;
 }
 function facts(rows) {
   const dl = $('facts'); dl.textContent = ''; dl.hidden = !rows;
@@ -41,16 +41,17 @@ async function api(path, body) {
 const clock = (ms) => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 const host = (address) => new URL(address).host;
 
-async function passkeyCheck({ rpId, challenge, credentialId, salt }) {
+// One Face ID can hand over the keys for two logins (the passkey takes two salts at a time).
+async function passkeyCheck({ rpId, challenge, credentialId, salts }) {
   const got = await navigator.credentials.get({ publicKey: {
     challenge: unb64(challenge), rpId, userVerification: 'required',
     allowCredentials: [{ type: 'public-key', id: unb64(credentialId) }],
-    extensions: { prf: { eval: { first: unb64(salt) } } },
+    extensions: { prf: { eval: { first: unb64(salts[0]), ...(salts[1] ? { second: unb64(salts[1]) } : {}) } } },
   } });
-  const prf = got.getClientExtensionResults().prf?.results?.first;
-  if (!prf) throw new Error('This phone did not hand over the key. It needs iOS 18 or newer.');
+  const keys = got.getClientExtensionResults().prf?.results;
+  if (!keys?.first) throw new Error('This phone did not hand over the key. It needs iOS 18 or newer.');
   return {
-    prf: new Uint8Array(prf),
+    keys: [new Uint8Array(keys.first), keys.second && salts[1] ? new Uint8Array(keys.second) : null],
     assertion: {
       credentialId: b64(got.rawId), clientDataJSON: b64(got.response.clientDataJSON),
       authenticatorData: b64(got.response.authenticatorData), signature: b64(got.response.signature),
@@ -58,61 +59,173 @@ async function passkeyCheck({ rpId, challenge, credentialId, salt }) {
   };
 }
 
-// ---- a sign-in request -------------------------------------------------------------------
+// ---- today's approval --------------------------------------------------------------------
+// The question is fetched before the tap, because Safari wants Face ID to start right at the tap.
+let busy = false;          // a Face ID is under way: do not redraw the page under it
+let question = null;       // { id, challenge, rpId, credentialId, sites, at }
+async function askQuestion() { question = { ...await api('/api/day/begin', {}), at: Date.now() }; }
+
+async function approveToday(picked, step) {
+  if (!question || Date.now() - question.at > 9 * 60_000) await askQuestion();
+  const q = question; question = null;
+  const saltOf = (site) => (q.sites.find((s) => s.id === site) || {}).salt;
+  if (!picked.every(saltOf)) throw new Error('One of those logins needs saving again first.');
+  const keys = {};
+  try {
+    step('Waiting for Face ID');
+    const check = await passkeyCheck({ ...q, salts: picked.slice(0, 2).map(saltOf) });
+    picked.slice(0, 2).forEach((site, i) => { keys[site] = check.keys[i]; });
+    step('Checking with the PC that this is your key');
+    const { blobs, pubs, token } = await api('/api/day/assert', { id: q.id, assertion: check.assertion, sites: picked });
+    // More than two logins, or a phone that hands over one key at a time: ask again for the rest.
+    for (const site of picked) {
+      if (keys[site]) continue;
+      step('One more Face ID');
+      keys[site] = (await passkeyCheck({ ...q, challenge: b64(randomBytes(32)), salts: [saltOf(site)] })).keys[0];
+    }
+    step('Unlocking on this phone');
+    const sealed = {};
+    for (const site of picked) sealed[site] = await sealForFiller(pubs[site], q.id, site, await openBlob(keys[site], site, blobs[site]));
+    step('Sending it sealed to the PC');
+    return await api('/api/day/sealed', { id: q.id, token, sealed });
+  } finally { for (const key of Object.values(keys)) key?.fill(0); }
+}
+
+const names = (sites) => sites.map((s) => s.name).join(' and ');
+const times = (n) => (n === 1 ? 'once' : n + ' times');
+
+// The list of sites. mode: which ones get a hole to tap; the others just say how they stand.
+function showSites(sites, { label, picked, canPick, onChange }) {
+  const rows = $('rows'); rows.textContent = '';
+  $('picks').hidden = !sites.length; $('pickslabel').textContent = label;
+  for (const site of sites) {
+    const pickable = canPick(site);
+    const row = document.createElement(pickable ? 'label' : 'div'); row.className = 'row';
+    const text = document.createElement('span');
+    const name = document.createElement('b'); name.textContent = site.name;
+    const small = document.createElement('small');
+    small.textContent = site.locked ? 'The password was refused. Save it again from the PC.'
+      : site.on ? (site.used ? 'Used ' + times(site.used) + ', last at ' + clock(site.lastUsed) : 'Not used yet')
+      : site.waiting ? 'A chat is waiting for this one' : site.shows;
+    text.append(name, small); row.append(text);
+    if (pickable) {
+      const box = document.createElement('input'); box.type = 'checkbox'; box.checked = picked.has(site.id);
+      box.onchange = () => { if (box.checked) picked.add(site.id); else picked.delete(site.id); onChange(); };
+      row.append(box);
+    } else {
+      const state = document.createElement('span'); state.className = 'state' + (site.on ? '' : ' off');
+      state.textContent = site.on ? 'On' : 'Stopped'; row.append(state);
+    }
+    rows.append(row);
+  }
+}
+
+function stopButton() {
+  $('stop').hidden = false;
+  $('stop').onclick = async () => {
+    $('stop').disabled = true; $('yes').disabled = true;
+    try { await api('/api/day/stop', {}); await dayView('Stopped. The PC can no longer open your logins.'); }
+    catch (err) { $('stop').disabled = false; $('note').textContent = 'Could not reach the PC, so it is NOT stopped yet. ' + err.message; }
+  };
+}
+
+function notApproved(err, eyebrow) {
+  busy = false;
+  buttons(null, null); facts(null);
+  const cancelled = err && err.name === 'NotAllowedError';
+  show({ eyebrow, title: cancelled ? 'Face ID was cancelled' : 'Not approved', sub: cancelled ? 'Nothing was approved.' : 'Tap Try again to see how things stand.',
+    note: cancelled ? '' : String(err.message || err), kind: 'stop' });
+  buttons('Try again', null);
+  $('yes').onclick = () => location.reload();
+}
+
+async function dayView(note = '') {
+  let day;
+  try { day = await api('/api/day'); if (day.sites.some((s) => !s.locked)) await askQuestion(); }
+  catch (err) { buttons(null, null); return show({ title: 'Cannot reach the PC', sub: 'The holder may not be running.', note: err.message, kind: 'stop' }); }
+  if (!day.sites.length) { buttons(null, null); return show({ title: 'Nothing saved yet', sub: 'Save a login from the PC first.' }); }
+  const on = day.sites.filter((s) => s.on);
+  const canPick = (s) => !s.locked && (!s.on || s.waiting);
+  const open = day.sites.filter(canPick);
+  const picked = new Set(on.length ? open.filter((s) => s.waiting).map((s) => s.id) : open.map((s) => s.id));
+  const eyebrow = 'Today\'s sign-ins';
+  const ready = () => { $('yes').disabled = !picked.size; };
+
+  if (on.length) show({ eyebrow, title: 'On until midnight', sub: 'Chats on your PC can sign in to ' + names(on) + ' without asking you.', note, kind: 'done' });
+  else show({ eyebrow, title: 'Approve today', sub: 'Chats on your PC can sign in to the sites you pick, until midnight, without asking you each time.',
+    note: note || 'Until midnight the PC keeps these logins unlocked in its memory. You get a quiet note each time one is used, and you can stop it here.' });
+  facts(null);
+  buttons(open.length ? (on.length ? 'Add with Face ID' : 'Approve with Face ID') : null, null);
+  showSites(day.sites, { label: on.length ? 'Your sites' : 'Pick the sites', picked, canPick, onChange: ready });
+  ready();
+  if (on.length) stopButton();
+  $('yes').onclick = async () => {
+    const chosen = [...picked]; busy = true;
+    $('yes').disabled = true; $('stop').disabled = true; $('picks').disabled = true;
+    try {
+      await approveToday(chosen, (step) => { $('step').hidden = false; $('step').textContent = step; });
+      $('picks').disabled = false; busy = false;
+      await dayView();
+    } catch (err) { $('picks').disabled = false; notApproved(err, eyebrow); }
+  };
+}
+
+// ---- a sign-in request: a chat needs a site that is not approved yet today -----------------
 async function requestView(id) {
-  let view;
-  try { view = await api('/api/r/' + id); }
-  catch (err) { return show({ title: 'Request not found', sub: 'It may be old. Nothing was approved.', note: err.message, kind: 'stop' }); }
+  const eyebrow = 'Sign-in request';
+  let view; let day;
+  try { view = await api('/api/r/' + id); day = await api('/api/day'); }
+  catch (err) {
+    buttons(null, null); facts(null);
+    return show(err instanceof TypeError ? { eyebrow, title: 'Cannot reach the PC', sub: 'The holder may not be running.', kind: 'stop' }
+      : { eyebrow, title: 'Request not found', sub: 'It may be old. Nothing was approved.', note: err.message, kind: 'stop' });
+  }
   const name = view.site.name;
   const ended = {
     refused: ['Denied', 'Nothing was filled.', 'stop'],
     expired: ['Too late', 'This request ran out of time. Nothing was filled.', 'stop'],
     failed: ['Did not finish', view.reason || '', 'stop'],
-    done: ['Signed in', 'Edge is signed in to ' + name + '.', 'done'],
-    approved: ['Approved', 'Edge is filling it in now.', 'done'],
+    done: ['Done', 'The login was sent and ' + name + ' did not refuse it.', 'done'],
+    approved: ['Approved', 'Waiting for the sign-in page on the PC to pick it up.', 'done'],
     filling: ['Approved', 'Edge is filling it in now.', 'done'],
+    submitted: ['Approved', 'The login was sent. Watching for a refusal.', 'done'],
     opening: ['Not ready yet', 'Edge has not opened the sign-in page.', ''],
-    unlocking: ['Already being answered', 'Another screen is answering this one.', ''],
   }[view.status];
-  if (ended) { buttons(null, null); facts(null); return show({ eyebrow: 'Sign-in request', title: ended[0], sub: ended[1], kind: ended[2] }); }
+  if (ended) {
+    buttons(null, null); facts(null); show({ eyebrow, title: ended[0], sub: ended[1], kind: ended[2] });
+    if (day.sites.some((s) => s.on)) stopButton();
+    return;
+  }
+  try { await askQuestion(); }
+  catch (err) { buttons(null, null); facts(null); return show({ eyebrow, title: 'Cannot reach the PC', note: err.message, kind: 'stop' }); }
 
-  show({ eyebrow: 'Sign-in request', title: name, sub: view.site.shows,
-    note: 'Approving fills your saved login once, on Apple\'s real sign-in page, in Edge on your PC.' });
+  const others = day.sites.filter((s) => s.id !== view.site.id && !s.on && !s.locked);
+  const picked = new Set(others.filter((s) => s.waiting).map((s) => s.id));
+  show({ eyebrow, title: name, sub: view.site.shows,
+    note: 'Approving covers ' + name + ' until midnight, so chats can sign in again today without you. The PC keeps the login unlocked in its memory until then. You can stop it any time.' });
   facts([
     ['Fills only at', host(view.site.address)],
-    ['Asked by', view.session, 'the name the asking session gave'],
+    ['Asked by', view.session, view.others ? 'and ' + view.others + ' more waiting on the same sign-in' : 'the name the asking chat gave'],
     ['Asked', clock(view.askedAt), 'answer by ' + clock(view.expiresAt)],
-  ]);
-  buttons('Approve with Face ID', true);
+  ].concat(view.lastTryUnsure ? [['Last try', 'Did not end cleanly', 'if the password changed, save it again first']] : []));
+  buttons('Approve for today', true);
+  showSites(others, { label: 'Add to the same Face ID', picked, canPick: () => true, onChange: () => {} });
 
   $('no').onclick = async () => {
-    buttons(null, null);
-    try { await api('/api/r/' + id + '/deny', {}); show({ eyebrow: 'Sign-in request', title: 'Denied', sub: 'Nothing was filled.', kind: 'stop' }); }
+    buttons(null, null); facts(null);
+    try { await api('/api/r/' + id + '/deny', {}); show({ eyebrow, title: 'Denied', sub: 'Nothing was filled.', kind: 'stop' }); }
     catch (err) { show({ title: 'Could not deny', note: err.message, kind: 'stop' }); }
   };
   $('yes').onclick = async () => {
-    $('yes').disabled = true; $('no').disabled = true;
-    let login = null;
+    $('yes').disabled = true; $('no').disabled = true; $('picks').disabled = true; busy = true;
     try {
-      show({ eyebrow: 'Sign-in request', title: name, sub: view.site.shows, step: 'Waiting for Face ID' });
-      const check = await passkeyCheck(view);
-      show({ eyebrow: 'Sign-in request', title: name, sub: view.site.shows, step: 'Checking with the PC that this is your key' });
-      const { blob, fillerPub, token } = await api('/api/r/' + id + '/assert', { assertion: check.assertion });
-      show({ eyebrow: 'Sign-in request', title: name, sub: view.site.shows, step: 'Unlocking the saved login on this phone' });
-      try { login = await openBlob(check.prf, view.site.id, blob); } finally { check.prf.fill(0); }
-      const sealed = await sealForFiller(fillerPub, id, view.site.id, login);
-      login = null;
-      show({ eyebrow: 'Sign-in request', title: name, sub: view.site.shows, step: 'Sending it sealed to Edge' });
-      await api('/api/r/' + id + '/sealed', { token, sealed });
-      buttons(null, null); facts(null);
-      show({ eyebrow: 'Sign-in request', title: 'Approved', sub: 'Edge is filling it in now.', kind: 'done' });
-    } catch (err) {
-      login = null;
-      buttons(null, null);
-      const cancelled = err && err.name === 'NotAllowedError';
-      show({ eyebrow: 'Sign-in request', title: cancelled ? 'Face ID was cancelled' : 'Not approved',
-        sub: 'Nothing was filled.', note: cancelled ? 'Open the link again to retry.' : String(err.message || err), kind: 'stop' });
-    }
+      const done = await approveToday([view.site.id, ...picked], (step) => show({ eyebrow, title: name, sub: view.site.shows, step }));
+      const sites = day.sites.filter((s) => done.sites.includes(s.id));
+      const now = await api('/api/r/' + id).catch(() => ({}));
+      $('picks').disabled = false; busy = false; buttons(null, null); facts(null);
+      show({ eyebrow, title: 'Approved for today', sub: names(sites) + ', until midnight. ' + (now.status === 'expired' ? 'This request had run out, so the chat has to ask again. It will not need you.' : 'The chat that asked can sign in now.'), kind: 'done' });
+      stopButton();
+    } catch (err) { $('picks').disabled = false; notApproved(err, eyebrow); }
   };
 }
 
@@ -126,8 +239,9 @@ async function enrolView(token) {
 
   const askLogin = () => {
     show({ eyebrow: 'Save a login', title: name, sub: info.site.shows,
-      note: 'Typed here, it is locked on this phone before anything leaves it. The PC only ever gets the locked copy.' });
+      note: 'Typed here, it is locked on this phone before anything leaves it. The PC only stores the locked copy.' });
     facts([['Fills only at', host(info.site.address)]].concat(info.replaces ? [['Replaces', 'the login saved before']] : []));
+    $('accountlabel').textContent = info.site.accountLabel;
     $('login').hidden = false;
     buttons('Lock it with Face ID', false);
     $('yes').onclick = async () => {
@@ -136,15 +250,15 @@ async function enrolView(token) {
       $('yes').disabled = true;
       try {
         show({ eyebrow: 'Save a login', title: name, sub: info.site.shows, step: 'Waiting for Face ID' });
-        const check = await passkeyCheck({ rpId: info.rpId, challenge: info.challengeSave, credentialId: info.credentialId, salt: info.salt });
+        const check = await passkeyCheck({ rpId: info.rpId, challenge: info.challengeSave, credentialId: info.credentialId, salts: [info.salt] });
         show({ eyebrow: 'Save a login', title: name, sub: info.site.shows, step: 'Locking it on this phone' });
         let blob;
-        try { blob = await lockBlob(check.prf, info.site.id, { username, password }); } finally { check.prf.fill(0); }
+        try { blob = await lockBlob(check.keys[0], info.site.id, { username, password }); } finally { check.keys[0].fill(0); }
         $('password').value = ''; $('username').value = '';
         show({ eyebrow: 'Save a login', title: name, sub: info.site.shows, step: 'Sending the locked copy to the PC' });
         await api('/api/e/' + token + '/save', { assertion: check.assertion, blob });
         $('login').hidden = true; buttons(null, null); facts(null);
-        show({ eyebrow: 'Save a login', title: 'Saved', sub: 'Locked with a key only your devices can make. The PC cannot open it.', kind: 'done' });
+        show({ eyebrow: 'Save a login', title: 'Saved', sub: 'Locked with a key only your devices can make. The PC cannot open it until you approve with Face ID.', kind: 'done' });
       } catch (err) {
         $('password').value = ''; $('username').value = '';
         $('login').hidden = true; buttons(null, null);
@@ -187,7 +301,10 @@ async function enrolView(token) {
   };
 }
 
+// Coming back to a page left open: show how things stand now, not this morning.
+function refresh(view) { document.addEventListener('visibilitychange', () => { if (!document.hidden && !busy) view(); }); }
+
 const parts = location.pathname.split('/').filter(Boolean);
-if (parts[0] === 'r' && parts[1]) requestView(parts[1]);
+if (parts[0] === 'r' && parts[1]) { requestView(parts[1]); refresh(() => requestView(parts[1])); }
 else if (parts[0] === 'e' && parts[1]) enrolView(parts[1]);
-else show({ title: 'Nothing waiting', sub: 'A link arrives here when a session asks for a sign-in.' });
+else { dayView(); refresh(() => dayView()); }

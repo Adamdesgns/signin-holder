@@ -4,7 +4,7 @@ import http from 'node:http';
 import { rmSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import * as env from '../lib/envelope.mjs';
-import { rig, softPhone, enrol, fillerOffer, approve, allFiles, fileText, TEST_PASSWORD, TEST_USER } from './helpers.mjs';
+import { rig, softPhone, enrol, fillerOffer, approve, approveDay, allFiles, fileText, TEST_PASSWORD, TEST_USER } from './helpers.mjs';
 
 async function ready(opts) {
   const r = await rig(opts); const phone = softPhone();
@@ -30,17 +30,17 @@ test('the whole trip: ask, Edge offers a key, the owner approves, Edge fills, do
     assert.deepEqual(r.pushes, [{ title: 'Sign-in request: Apple', url: r.publicOrigin + '/r/' + id }]);
     assert.equal((await approve(r, phone, id)).status, 200);
     assert.equal((await status(r, id)).status, 'approved');
-    const taken = await r.ext('/ext/take', { id });
+    const taken = await r.ext('/ext/take', { site: 'apple', id });
     const login = await env.openSealed(filler.keyPair.privateKey, id, 'apple', taken.data.sealed);
     assert.deepEqual(login, { username: TEST_USER, password: TEST_PASSWORD });
-    assert.equal((await r.ext('/ext/take', { id })).status, 409, 'a sealed fill is handed out once');
-    assert.equal((await r.ext('/ext/result', { id, result: 'submitted' })).status, 200);
+    assert.equal((await r.ext('/ext/take', { site: 'apple', id })).status, 409, 'a sealed fill is handed out once');
+    assert.equal((await r.ext('/ext/result', { site: 'apple', id, result: 'submitted' })).status, 200);
     assert.equal((await status(r, id)).status, 'submitted', 'not called done until the site has had time to refuse');
     r.advance(91_000);
     const end = await status(r, id);
     assert.deepEqual([end.status, end.final], ['done', true]);
     const events = logOf(r).map((l) => l.event);
-    for (const e of ['enroll.opened', 'enroll.passkey', 'enroll.saved', 'request.asked', 'request.ready', 'request.proved', 'request.approved', 'request.taken', 'request.submitted', 'request.done', 'owner.created']) assert.ok(events.includes(e), 'log has ' + e);
+    for (const e of ['enroll.opened', 'enroll.passkey', 'enroll.saved', 'request.asked', 'request.ready', 'today.proved', 'today.on', 'request.approved', 'request.taken', 'request.submitted', 'request.done', 'owner.created']) assert.ok(events.includes(e), 'log has ' + e);
     const askedLine = logOf(r).find((l) => l.event === 'request.asked');
     assert.equal(askedLine.session, 'test session'); assert.equal(askedLine.asker.program, 'test.exe'); assert.equal(askedLine.site, 'apple');
 
@@ -60,7 +60,10 @@ test('the holder cannot open what it stores: no method or route returns a login'
       assert.equal((await r.session(path, {})).status, 404, 'POST ' + path);
       assert.equal((await r.phoneGet(path)).status, 404, 'phone GET ' + path);
     }
-    assert.deepEqual((await r.session('/sites')).data, { sites: [{ id: 'apple', name: 'Apple', shows: 'App Store Connect and developer.apple.com', enrolled: true, locked: false }] });
+    assert.deepEqual((await r.session('/sites')).data, { sites: [
+      { id: 'apple', name: 'Apple', shows: 'App Store Connect and developer.apple.com', enrolled: true, locked: false },
+      { id: 'zoho', name: 'Zoho', shows: 'Zoho Mail and other Zoho apps (US accounts, zoho.com)', enrolled: false, locked: false },
+    ] });
   } finally { done(); }
 });
 
@@ -71,41 +74,43 @@ test('the owner says no: refused, nothing to take', async () => {
     await fillerOffer(r);
     assert.equal((await r.phonePost('/api/r/' + id + '/deny', {})).status, 200);
     assert.equal((await status(r, id)).status, 'refused');
-    assert.equal((await r.ext('/ext/take', { id })).status, 409);
+    assert.equal((await r.ext('/ext/take', { site: 'apple', id })).status, 409);
     assert.ok(logOf(r).some((l) => l.event === 'request.denied'));
   } finally { done(); }
 });
 
-test('nobody can approve without the enrolled passkey; a failed try ends the request', async () => {
+test('nobody can approve without the enrolled passkey, and a failed try gets one shot', async () => {
   const { r, done } = await ready();
   try {
     const id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
     await fillerOffer(r);
-    const view = (await r.phoneGet('/api/r/' + id)).data;
-    const stranger = softPhone();
-    const forged = stranger.get({ challenge: view.challenge, rpId: view.rpId, origin: r.publicOrigin, salt: view.salt }).assertion;
-    const res = await r.phonePost('/api/r/' + id + '/assert', { assertion: { ...forged, credentialId: view.credentialId } });
+    const q = (await r.phonePost('/api/day/begin', {})).data;
+    const forged = softPhone().get({ challenge: q.challenge, rpId: q.rpId, origin: r.publicOrigin, salt: q.sites[0].salt }).assertion;
+    const body = { id: q.id, assertion: { ...forged, credentialId: q.credentialId }, sites: ['apple'] };
+    const res = await r.phonePost('/api/day/assert', body);
     assert.equal(res.status, 403);
-    assert.ok(!res.text.includes('"blob"'), 'no blob without proof');
-    assert.equal((await status(r, id)).status, 'refused');
-    assert.equal((await r.phonePost('/api/r/' + id + '/sealed', { token: 'x', sealed: { v: 1, eph: 'AA', iv: 'AA', ct: 'AA' } })).status, 409);
-    assert.equal((await r.ext('/ext/take', { id })).status, 409);
+    assert.ok(!/"blobs"|"token"/.test(res.text), 'no locked login without proof');
+    assert.equal((await r.phonePost('/api/day/assert', body)).status, 404, 'that question is spent');
+    assert.equal((await r.phonePost('/api/day/sealed', { id: q.id, token: null, sealed: { apple: { v: 1, eph: 'AA', iv: 'AA', ct: 'AA' } } })).status, 404);
+    const q2 = (await r.phonePost('/api/day/begin', {})).data;
+    assert.equal((await r.phonePost('/api/day/sealed', { id: q2.id, token: null, sealed: {} })).status, 409, 'step 2 without step 1');
+    assert.equal((await status(r, id)).status, 'waiting', 'a stranger cannot spoil the request');
+    assert.equal((await r.ext('/ext/take', { site: 'apple', id })).status, 409);
+    assert.equal((await r.phoneGet('/api/day')).data.sites[0].on, false);
+    assert.ok(logOf(r).some((l) => l.event === 'today.badproof'));
   } finally { done(); }
 });
 
-test('an old approval cannot be replayed on a new request', async () => {
+test('an old Face ID answer cannot be used again, on its own question or another', async () => {
   const { r, phone, done } = await ready();
   try {
-    const id1 = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(r);
-    const view1 = (await r.phoneGet('/api/r/' + id1)).data;
-    const old = phone.get({ challenge: view1.challenge, rpId: view1.rpId, origin: r.publicOrigin, salt: view1.salt }).assertion;
-    assert.equal((await r.phonePost('/api/r/' + id1 + '/assert', { assertion: old })).status, 200);
-    await r.phonePost('/api/r/' + id1 + '/deny', {});
-    const id2 = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(r);
-    assert.equal((await r.phonePost('/api/r/' + id2 + '/assert', { assertion: old })).status, 403);
-    assert.equal((await status(r, id2)).status, 'refused');
+    const q = (await r.phonePost('/api/day/begin', {})).data;
+    const old = phone.get({ challenge: q.challenge, rpId: q.rpId, origin: r.publicOrigin, salt: q.sites[0].salt }).assertion;
+    assert.equal((await r.phonePost('/api/day/assert', { id: q.id, assertion: old, sites: ['apple'] })).status, 200);
+    assert.equal((await r.phonePost('/api/day/assert', { id: q.id, assertion: old, sites: ['apple'] })).status, 409);
+    const q2 = (await r.phonePost('/api/day/begin', {})).data;
+    assert.equal((await r.phonePost('/api/day/assert', { id: q2.id, assertion: old, sites: ['apple'] })).status, 403);
+    assert.equal((await r.phoneGet('/api/day')).data.sites[0].on, false);
   } finally { done(); }
 });
 
@@ -116,22 +121,26 @@ test('time limits: Edge not on the page, no answer, approved but never taken', a
     r.advance(46_000);
     assert.deepEqual([(await status(r, id)).status, r.pushes.length], ['failed', 0]);
     id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(r); r.advance(10 * 60_000 + 1000);
+    await fillerOffer(r); r.advance(2 * 3_600_000 - 1000);
+    assert.equal((await status(r, id)).status, 'waiting', 'still waiting after almost two hours');
+    r.advance(2000);
     assert.equal((await status(r, id)).status, 'expired');
     assert.equal((await r.phonePost('/api/r/' + id + '/deny', {})).status, 409);
     id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
     await fillerOffer(r); await approve(r, phone, id); r.advance(2 * 60_000 + 1000);
-    assert.equal((await status(r, id)).status, 'failed');
-    assert.equal((await r.ext('/ext/take', { id })).status, 409, 'a late filler gets nothing');
+    const s = await status(r, id);
+    assert.equal(s.status, 'failed'); assert.match(s.reason, /Open it again and ask again/);
+    assert.equal((await r.ext('/ext/take', { site: 'apple', id })).status, 409, 'a late filler gets nothing');
   } finally { done(); }
 });
 
-test('one request per site at a time, three an hour, unknown and unsaved sites refused', async () => {
+test('one sign-in per site at a time, three an hour, unknown and unsaved sites refused', async () => {
   const { r, done } = await ready();
   try {
     assert.equal((await r.session('/request', { site: 'nope', session: 's' })).status, 404);
     const first = await r.session('/request', { site: 'apple', session: 's' });
-    assert.equal((await r.session('/request', { site: 'apple', session: 's' })).status, 409);
+    const second = await r.session('/request', { site: 'apple', session: 's2' });
+    assert.deepEqual([second.status, second.data], [200, { id: first.data.id, status: 'opening', joined: true }], 'a second session shares it');
     await fillerOffer(r); await r.phonePost('/api/r/' + first.data.id + '/deny', {});
     for (let i = 0; i < 2; i++) {
       const again = await r.session('/request', { site: 'apple', session: 's' });
@@ -151,9 +160,9 @@ test('one refusal by the site stops everything until the owner saves the login a
   try {
     const id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
     await fillerOffer(r); await approve(r, phone, id);
-    await r.ext('/ext/take', { id });
-    await r.ext('/ext/result', { id, result: 'submitted' });
-    await r.ext('/ext/result', { id, result: 'refused' });
+    await r.ext('/ext/take', { site: 'apple', id });
+    await r.ext('/ext/result', { site: 'apple', id, result: 'submitted' });
+    await r.ext('/ext/result', { site: 'apple', id, result: 'refused' });
     assert.equal((await status(r, id)).status, 'failed');
     r.advance(3_600_000);
     assert.equal((await r.session('/request', { site: 'apple', session: 's' })).status, 423, 'still stopped an hour later');
@@ -166,9 +175,9 @@ test('a code prompt is reported, never handled', async () => {
   const { r, phone, done } = await ready();
   try {
     const id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(r); await approve(r, phone, id); await r.ext('/ext/take', { id });
-    await r.ext('/ext/result', { id, result: 'submitted' });
-    await r.ext('/ext/result', { id, result: 'needs-code' });
+    await fillerOffer(r); await approve(r, phone, id); await r.ext('/ext/take', { site: 'apple', id });
+    await r.ext('/ext/result', { site: 'apple', id, result: 'submitted' });
+    await r.ext('/ext/result', { site: 'apple', id, result: 'needs-code' });
     const s = await status(r, id);
     assert.equal(s.status, 'failed'); assert.match(s.reason, /Only the owner/);
     assert.equal((await r.session('/sites')).data.sites[0].locked, false);
@@ -204,9 +213,9 @@ test('a program that is not Edge cannot play the filler, even with the extension
     const id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
     const mine = await env.makeFillerKeyPair(); const pub = await env.exportPub(mine.publicKey);
     assert.equal((await r.extAs(node, '/ext/pending', { site: 'apple' })).status, 403, 'not even the request id');
-    assert.equal((await r.extAs(node, '/ext/offer', { id, pub })).status, 403);
-    assert.equal((await r.extAs(fakeEdge, '/ext/offer', { id, pub })).status, 403, 'a program only NAMED msedge.exe');
-    assert.equal((await r.extAs(null, '/ext/offer', { id, pub })).status, 403, 'unknown caller fails closed');
+    assert.equal((await r.extAs(node, '/ext/offer', { site: 'apple', id, pub })).status, 403);
+    assert.equal((await r.extAs(fakeEdge, '/ext/offer', { site: 'apple', id, pub })).status, 403, 'a program only NAMED msedge.exe');
+    assert.equal((await r.extAs(null, '/ext/offer', { site: 'apple', id, pub })).status, 403, 'unknown caller fails closed');
     assert.equal((await status(r, id)).status, 'opening');
     assert.equal(r.pushes.length, 0, 'the owner is never asked on behalf of a fake filler');
     assert.equal((await r.extAs(node, '/ext/hello', {})).status, 403);
@@ -214,36 +223,32 @@ test('a program that is not Edge cannot play the filler, even with the extension
     assert.deepEqual(logOf(r).filter((l) => l.event.startsWith('filler.hello')).map((l) => [l.event, l.program]), [['filler.hello.refused', 'node.exe'], ['filler.hello', 'msedge.exe']]);
     // The real Edge offers and the owner approves; another program still cannot take or report.
     await fillerOffer(r); await approve(r, phone, id);
-    const stolen = await r.extAs(node, '/ext/take', { id });
+    const stolen = await r.extAs(node, '/ext/take', { site: 'apple', id });
     assert.equal(stolen.status, 403); assert.ok(!stolen.text.includes('sealed'));
-    assert.equal((await r.extAs({ pid: 7002, image: 'msedge.exe' }, '/ext/take', { id })).status, 403, 'an Edge-named process that is not the real Edge');
-    assert.equal((await r.extAs(node, '/ext/result', { id, result: 'submitted' })).status, 403);
-    assert.equal((await r.ext('/ext/take', { id })).status, 200, 'the Edge that offered still can');
+    assert.equal((await r.extAs({ pid: 7002, image: 'msedge.exe' }, '/ext/take', { site: 'apple', id })).status, 403, 'an Edge-named process that is not the real Edge');
+    assert.equal((await r.extAs(node, '/ext/result', { site: 'apple', id, result: 'submitted' })).status, 403);
+    assert.equal((await r.ext('/ext/take', { site: 'apple', id })).status, 200, 'the Edge that offered still can');
   } finally { done(); }
 });
 
-test('success is never guessed: asking again right after a fill stops the site', async () => {
+test('no second fill in ten minutes: a clean one says reload, and nothing is stopped by asking', async () => {
   const { r, phone, done } = await ready();
   try {
     const id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(r); await approve(r, phone, id); await r.ext('/ext/take', { id });
-    await r.ext('/ext/result', { id, result: 'submitted' });
+    await fillerOffer(r); await approve(r, phone, id); await r.ext('/ext/take', { site: 'apple', id });
+    await r.ext('/ext/result', { site: 'apple', id, result: 'submitted' });
     r.advance(91_000);
     assert.equal((await status(r, id)).status, 'done');
-    r.advance(60_000);                                             // two minutes later a session asks again
-    const again = await r.session('/request', { site: 'apple', session: 's' });
-    assert.equal(again.status, 423); assert.match(again.data.error, /cannot have worked/);
-    assert.equal((await r.session('/sites')).data.sites[0].locked, true);
-    assert.ok(logOf(r).some((l) => l.event === 'site.locked'));
+    r.advance(60_000);                                             // minutes later another chat asks
+    for (let i = 0; i < 12; i++) {
+      const again = await r.session('/request', { site: 'apple', session: 's' + i });
+      assert.deepEqual([again.status, again.data.id, again.data.status], [200, null, 'recent']);
+      assert.match(again.data.reason, /signed in 3 min ago\. Reload the page/);
+    }
+    assert.equal((await r.session('/sites')).data.sites[0].locked, false);
+    r.advance(8 * 60_000);
+    assert.equal((await r.session('/request', { site: 'apple', session: 's' })).status, 201, 'a normal ask later is fine');
   } finally { done(); }
-  const later = await ready();
-  try {
-    const id = (await later.r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(later.r); await approve(later.r, later.phone, id); await later.r.ext('/ext/take', { id });
-    await later.r.ext('/ext/result', { id, result: 'submitted' });
-    later.r.advance(11 * 60_000);
-    assert.equal((await later.r.session('/request', { site: 'apple', session: 's' })).status, 201, 'a normal re-ask later is fine');
-  } finally { later.done(); }
 });
 
 test('the first key needs the code from the PC screen; a key that cannot unlock never becomes the owner', async () => {
@@ -297,20 +302,26 @@ test('a taken fill counts as a try even if Edge never reports; a late refusal is
   const lost = await ready();
   try {
     const id = (await lost.r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(lost.r); await approve(lost.r, lost.phone, id); await lost.r.ext('/ext/take', { id });
-    lost.r.advance(61_000);                                          // no report at all
+    await fillerOffer(lost.r); await approve(lost.r, lost.phone, id); await lost.r.ext('/ext/take', { site: 'apple', id });
+    lost.r.advance(151_000);                                          // no report at all
     assert.equal((await status(lost.r, id)).status, 'failed');
     const again = await lost.r.session('/request', { site: 'apple', session: 's' });
-    assert.equal(again.status, 423, 'never a second try on the heels of an unknown one');
+    assert.equal(again.status, 409, 'never a second try on the heels of an unknown one');
+    assert.match(again.data.error, /did not end cleanly/);
+    lost.r.advance(10 * 60_000);
+    const later = (await lost.r.session('/request', { site: 'apple', session: 's' })).data.id;
+    await fillerOffer(lost.r);
+    assert.equal((await status(lost.r, later)).status, 'waiting', 'and the next one needs the owner');
+    assert.equal((await lost.r.phoneGet('/api/r/' + later)).data.lastTryUnsure, true);
   } finally { lost.done(); }
   const late = await ready();
   try {
     const id = (await late.r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(late.r); await approve(late.r, late.phone, id); await late.r.ext('/ext/take', { id });
-    await late.r.ext('/ext/result', { id, result: 'submitted' });
+    await fillerOffer(late.r); await approve(late.r, late.phone, id); await late.r.ext('/ext/take', { site: 'apple', id });
+    await late.r.ext('/ext/result', { site: 'apple', id, result: 'submitted' });
     late.r.advance(91_000);
     assert.equal((await status(late.r, id)).status, 'done');
-    assert.equal((await late.r.ext('/ext/result', { id, result: 'refused' })).status, 200, 'the refusal arrives after "done"');
+    assert.equal((await late.r.ext('/ext/result', { site: 'apple', id, result: 'refused' })).status, 200, 'the refusal arrives after "done"');
     assert.equal((await late.r.session('/sites')).data.sites[0].locked, true);
     late.r.advance(3_600_000);
     assert.equal((await late.r.session('/request', { site: 'apple', session: 's' })).status, 423);
@@ -318,16 +329,20 @@ test('a taken fill counts as a try even if Edge never reports; a late refusal is
   const early = await ready();
   try {                                                              // refusal with the "submitted" report lost
     const id = (await early.r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(early.r); await approve(early.r, early.phone, id); await early.r.ext('/ext/take', { id });
-    assert.equal((await early.r.ext('/ext/result', { id, result: 'refused' })).status, 200);
+    await fillerOffer(early.r); await approve(early.r, early.phone, id); await early.r.ext('/ext/take', { site: 'apple', id });
+    assert.equal((await early.r.ext('/ext/result', { site: 'apple', id, result: 'refused' })).status, 200);
     assert.equal((await status(early.r, id)).status, 'failed');
     assert.equal((await early.r.session('/sites')).data.sites[0].locked, true);
   } finally { early.done(); }
   const none = await ready();
   try {                                                              // nothing was sent: not a try
     const id = (await none.r.session('/request', { site: 'apple', session: 's' })).data.id;
-    await fillerOffer(none.r); await approve(none.r, none.phone, id); await none.r.ext('/ext/take', { id });
-    await none.r.ext('/ext/result', { id, result: 'no-form' });
+    await fillerOffer(none.r); await approve(none.r, none.phone, id); await none.r.ext('/ext/take', { site: 'apple', id });
+    for (const made of ['no-form:my-secret-pw', 'no-form:constructor', 'no-form:', ['no-form']])
+      assert.equal((await none.r.ext('/ext/result', { site: 'apple', id, result: made })).status, 400, 'a made-up reason is refused');
+    await none.r.ext('/ext/result', { site: 'apple', id, result: 'no-form:error-shown' });
+    assert.equal((await status(none.r, id)).reason, 'stopped before signing in: the page was already showing an error or alert. Reload the page and ask again');
+    for (const f of allFiles(none.r.stateDir)) assert.ok(!fileText(f).includes('my-secret-pw'), f);
     assert.equal((await none.r.session('/request', { site: 'apple', session: 's' })).status, 201);
   } finally { none.done(); }
 });
@@ -356,14 +371,15 @@ test('the caller lookup matches the whole connection and refuses a doubled port'
   assert.equal(isRealEdge(seen), false);
 });
 
-test('a saved login this PC cannot read ends the request cleanly', async () => {
+test('a saved login this PC cannot read approves nothing', async () => {
   const { r, phone, done } = await ready();
   try {
     const id = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
     await fillerOffer(r);
     r.holder.wrap = { unwrap: () => { throw new Error('boom'); } };
     assert.equal((await approve(r, phone, id)).status, 500);
-    assert.equal((await status(r, id)).status, 'failed');
+    assert.equal((await status(r, id)).status, 'waiting');
+    assert.equal((await r.phoneGet('/api/day')).data.sites[0].on, false);
   } finally { done(); }
 });
 
@@ -408,6 +424,7 @@ test('the phone door has the page and the answers, and nothing that can ask or f
     assert.equal((await r.raw(r.P, '/api/r/' + id + '/deny', { body: {}, headers: { origin: 'https://evil.example' } })).status, 403, 'a post from another site');
     const view = (await r.phoneGet('/api/r/' + id)).data;
     assert.ok(!('blob' in view) && !('fillerPub' in view), 'the locked copy is not shown before proof');
+    assert.ok(!/blob|salt|challenge/.test((await r.phoneGet('/api/day')).text));
     const page = await r.phoneGet('/r/' + id);
     assert.equal(page.status, 200); assert.match(page.text, /<script type="module" src="\/app.js">/);
     assert.equal((await r.phoneGet('/..%2fholder.mjs')).status, 404);
@@ -423,4 +440,89 @@ test('a session name cannot smuggle odd characters into the page or log', async 
     const shown = (await r.phoneGet('/api/r/' + id)).data.session;
     assert.equal(shown.length, 80); assert.match(shown, /^[\x20-\x7E]+$/);
   } finally { done(); }
+});
+
+test('two sites, one key: each keeps its own login, and one site cannot answer for the other', async () => {
+  const { r, phone, done } = await ready();
+  try {
+    const zoho = { site: 'zoho', username: 'me@zoho.example.test', password: 'zoho-only-secret-91' };
+    assert.equal((await r.session('/request', { site: 'zoho', session: 's' })).status, 409, 'no login saved yet');
+    assert.equal((await enrol(r, phone, zoho)).status, 200, 'the second site uses the key the phone already has');
+    const appleId = (await r.session('/request', { site: 'apple', session: 's' })).data.id;
+    const zohoId = (await r.session('/request', { site: 'zoho', session: 's' })).data.id;
+    const key = await env.makeFillerKeyPair(); const pub = await env.exportPub(key.publicKey);
+    assert.equal((await r.ext('/ext/offer', { site: 'zoho', id: appleId, pub })).status, 404, 'a Zoho page offering for the Apple request');
+    assert.equal((await r.ext('/ext/offer', { id: appleId, pub })).status, 404, 'no site named');
+    assert.equal((await status(r, appleId)).status, 'opening');
+    const apple = await fillerOffer(r, 'apple'); const zf = await fillerOffer(r, 'zoho');
+    assert.deepEqual([apple.id, zf.id], [appleId, zohoId]);
+    const view = (await r.phoneGet('/api/r/' + zohoId)).data;
+    assert.deepEqual(view.site, { id: 'zoho', name: 'Zoho', shows: 'Zoho Mail and other Zoho apps (US accounts, zoho.com)', address: 'https://accounts.zoho.com' });
+    await approve(r, phone, zohoId);
+    assert.equal((await r.ext('/ext/take', { site: 'apple', id: zohoId })).status, 404, 'an Apple page taking the Zoho fill');
+    const taken = await r.ext('/ext/take', { site: 'zoho', id: zohoId });
+    assert.equal(taken.status, 200);
+    assert.deepEqual(await env.openSealed(zf.keyPair.privateKey, zohoId, 'zoho', taken.data.sealed), { username: zoho.username, password: zoho.password });
+    await assert.rejects(env.openSealed(zf.keyPair.privateKey, zohoId, 'apple', taken.data.sealed), 'sealed for Zoho, no use at Apple');
+    await r.ext('/ext/result', { site: 'zoho', id: zohoId, result: 'submitted' });
+    assert.equal((await r.ext('/ext/result', { site: 'apple', id: zohoId, result: 'refused' })).status, 404);
+    await r.ext('/ext/result', { site: 'zoho', id: zohoId, result: 'refused' });
+    const sites = Object.fromEntries((await r.session('/sites')).data.sites.map((s) => [s.id, s.locked]));
+    assert.deepEqual(sites, { apple: false, zoho: true }, 'a refusal stops only its own site');
+    for (const f of allFiles(r.stateDir)) assert.ok(!fileText(f).includes(zoho.password), f);
+    for (const reply of r.seen) assert.ok(!reply.includes(zoho.password));
+  } finally { done(); }
+});
+
+test('a stop reported too late still says "not a try", but never for a submitted fill or a stopped site', async () => {
+  const take = async (x) => {
+    const id = (await x.r.session('/request', { site: 'apple', session: 's' })).data.id;
+    await fillerOffer(x.r); await approve(x.r, x.phone, id); await x.r.ext('/ext/take', { site: 'apple', id });
+    return id;
+  };
+  const again = async (x) => (await x.r.session('/request', { site: 'apple', session: 's' })).status;
+  const say = (x, id, result) => x.r.ext('/ext/result', { site: 'apple', id, result });
+  const a = await ready();
+  try {
+    const id = await take(a); a.r.advance(151_000);
+    assert.equal((await status(a.r, id)).status, 'failed');
+    assert.equal((await say(a, id, 'submitted')).status, 409);
+    assert.equal((await say(a, id, 'no-form:made-up')).status, 409);
+    assert.equal((await say(a, id, 'no-form:too-slow')).status, 200);
+    assert.equal(await again(a), 201, 'nothing was sent, so asking again is fine');
+  } finally { a.done(); }
+  const b = await ready();
+  try {
+    const id = await take(b); await say(b, id, 'submitted'); b.r.advance(100_000);
+    assert.equal((await status(b.r, id)).status, 'done');
+    assert.equal((await say(b, id, 'no-form:too-slow')).status, 409);
+    assert.equal(await again(b), 200, 'signed in a moment ago');
+  } finally { b.done(); }
+  const d = await ready();
+  try {
+    const first = await take(d); d.r.advance(11 * 60_000);
+    const second = await take(d); d.r.advance(151_000);
+    assert.equal((await say(d, first, 'no-form:too-slow')).status, 409, 'an old fill says nothing about a newer one');
+    assert.equal((await status(d.r, second)).status, 'failed');
+    assert.equal(await again(d), 409);
+  } finally { d.done(); }
+  const c = await ready();
+  try {
+    const id = await take(c); await say(c, id, 'refused');
+    assert.equal(await again(c), 423);
+    await say(c, id, 'no-form:too-slow');
+    assert.equal(await again(c), 423, 'a stopped site stays stopped');
+  } finally { c.done(); }
+});
+
+test('a picture check after the fill gets its own words', async () => {
+  const x = await ready();
+  try {
+    const id = (await x.r.session('/request', { site: 'apple', session: 's' })).data.id;
+    await fillerOffer(x.r); await approve(x.r, x.phone, id); await x.r.ext('/ext/take', { site: 'apple', id });
+    await x.r.ext('/ext/result', { site: 'apple', id, result: 'submitted' });
+    await x.r.ext('/ext/result', { site: 'apple', id, result: 'needs-check' });
+    const s = await status(x.r, id);
+    assert.equal(s.status, 'failed'); assert.match(s.reason, /picture check or another screen/);
+  } finally { x.done(); }
 });

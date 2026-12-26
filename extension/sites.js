@@ -3,12 +3,22 @@ const SIGNIN_SITES = {
   "apple": {
     "id": "apple",
     "name": "Apple",
+    "accountLabel": "Apple ID",
     "shows": "App Store Connect and developer.apple.com",
     "fillOrigin": "https://idmsa.apple.com",
     "parents": [
       "https://appstoreconnect.apple.com",
       "https://developer.apple.com"
     ]
+  },
+  "zoho": {
+    "id": "zoho",
+    "name": "Zoho",
+    "accountLabel": "Email address",
+    "shows": "Zoho Mail and other Zoho apps (US accounts, zoho.com)",
+    "fillOrigin": "https://accounts.zoho.com",
+    "fillPath": "/signin",
+    "parents": []
   }
 };
 const SIGNIN_HOLDER = 'http://127.0.0.1:47431';

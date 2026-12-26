@@ -28,12 +28,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   const site = SIGNIN_SITES[msg.site];
   // sender.origin is filled in by Edge, not by the page: the frame really is on the site's address.
   if (!site || sender.origin !== site.fillOrigin || !sender.tab) return false;
+  // Same for the page: on an address that also serves account settings, only the sign-in page may ask.
+  if (site.fillPath && new URL(sender.url || 'about:blank').pathname !== site.fillPath) return false;
   const parents = Array.isArray(msg.ancestors) ? msg.ancestors : [];
   if (!parents.every((o) => o === site.fillOrigin || site.parents.includes(o))) return false;
-  const body = msg.t === 'pending' ? { site: site.id }
-    : msg.t === 'offer' ? { id: msg.id, pub: msg.pub }
-    : msg.t === 'take' ? { id: msg.id }
-    : { id: msg.id, result: msg.result };
+  const body = msg.t === 'pending' ? { site: site.id, pub: msg.pub }
+    : msg.t === 'offer' ? { site: site.id, id: msg.id, pub: msg.pub }
+    : msg.t === 'take' ? { site: site.id, id: msg.id }
+    : { site: site.id, id: msg.id, result: msg.result };
   call(ROUTES[msg.t], body).then(reply, () => reply(null));
   return true;
 });

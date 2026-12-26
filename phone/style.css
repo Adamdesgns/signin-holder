@@ -35,6 +35,22 @@ dl div { display: grid; grid-template-columns: 96px 1fr; gap: 10px; padding: 11p
 dt { color: var(--soft); font-size: 14px; padding-top: 2px; }
 dd { margin: 0; font-weight: 620; overflow-wrap: anywhere; }
 dd small { display: block; font-weight: 400; color: var(--soft); font-size: 13px; }
+fieldset { margin: 20px 0 0; padding: 0; border: 0; min-width: 0; }
+legend { padding: 0 0 8px; font-size: 14px; color: var(--soft); }
+.row {                     /* one site: the whole line is the tap target */
+  display: grid; grid-template-columns: 1fr auto; gap: 12px; align-items: center; min-height: 62px; margin: 0;
+  padding: 10px 0; border-top: 1px solid var(--line); color: var(--text); font-size: 17px;
+}
+.row:last-child { border-bottom: 1px solid var(--line); }
+.row b { display: block; font-weight: 700; }
+.row small { display: block; font-size: 13px; color: var(--soft); }
+.row input {               /* a punched hole that gets filled in when the site is picked */
+  appearance: none; -webkit-appearance: none; width: 32px; height: 32px; padding: 0; margin: 0 2px 0 0;
+  border: 2px solid var(--text); border-radius: 50%; background: var(--bg);
+}
+.row input:checked { background: var(--orange); box-shadow: inset 0 0 0 5px var(--surface); }
+.row .state { font-size: 14px; font-weight: 720; color: var(--ok); padding-right: 2px; }
+.row .state.off { color: var(--danger); }
 form { margin-top: 18px; display: grid; gap: 6px; }
 label { font-size: 14px; color: var(--soft); margin-top: 8px; }
 input {
@@ -47,6 +63,7 @@ input:focus { outline: 3px solid rgba(255, 106, 19, .35); border-color: var(--or
 .pill { font: inherit; font-weight: 720; min-height: 52px; border-radius: 999px; border: 2px solid var(--text); cursor: pointer; padding: 0 20px; }
 .pill.go { background: var(--orange); color: #000; }
 .pill.quiet { background: transparent; color: var(--text); border-color: var(--line); }
+.pill.halt { background: var(--surface); color: var(--danger); border-color: var(--danger); }
 .pill:disabled { opacity: .5; }
 .pill:focus-visible { outline: 3px solid var(--text); outline-offset: 2px; }
 .note { margin: 16px 0 0; font-size: 14px; color: var(--soft); }

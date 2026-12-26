@@ -15,8 +15,12 @@
     <h1 id="title">Looking for the request</h1>
     <p class="sub" id="sub"></p>
     <dl id="facts" hidden></dl>
+    <fieldset id="picks" hidden>
+      <legend id="pickslabel"></legend>
+      <div id="rows"></div>
+    </fieldset>
     <form id="login" hidden autocomplete="on">
-      <label for="username">Apple ID</label>
+      <label for="username" id="accountlabel">Account</label>
       <input id="username" name="username" type="email" autocomplete="username" autocapitalize="none" spellcheck="false" required>
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
@@ -29,6 +33,7 @@
     <div class="actions">
       <button id="yes" class="pill go" hidden></button>
       <button id="no" class="pill quiet" hidden>Deny</button>
+      <button id="stop" class="pill halt" hidden>Stop now</button>
     </div>
     <p class="note" id="note"></p>
   </article>
